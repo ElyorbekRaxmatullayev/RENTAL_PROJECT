@@ -1,0 +1,26 @@
+[Unit]
+Description=Rental (C++ web server)
+After=network.target
+
+[Service]
+User=rental
+Group=rental
+WorkingDirectory=/opt/rental
+ExecStart=/opt/rental/rental 8090 --no-open
+Restart=on-failure
+RestartSec=3
+# Tashkent, UTC+5 all year: "today" and due dates follow local time.
+Environment=TZ=UZT-5
+UMask=0077
+
+# This server hosts other sites too, so keep this one small and contained.
+MemoryMax=200M
+CPUQuota=50%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/rental
+
+[Install]
+WantedBy=multi-user.target

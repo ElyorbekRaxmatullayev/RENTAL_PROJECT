@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rental</title>
+  <meta name="description" content="Rent what you need. Return when you're done.">
+  <link rel="stylesheet" href="app.css">
+  <link rel="icon" type="image/svg+xml" href="assets/brand/logo-mark.svg">
+  <meta name="theme-color" content="#17163a">
+</head>
+<body>
+
+<!-- The app -->
+<div id="shell" class="app" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="Main">
+    <div class="sidebar-head">
+      <div class="brand"><span class="mark" data-mark></span><span class="brand-name">Rental</span></div>
+      <button class="btn ghost icon close-menu" data-act="menu-close" aria-label="Close menu"></button>
+    </div>
+    <p class="scope">CAU student desk</p>
+    <nav id="nav"></nav>
+    <div class="bottom">
+      <div class="user-row">
+        <span class="avatar" id="userAvatar" aria-hidden="true"></span>
+        <span class="user-text"><span id="userName"></span><small id="userRole"></small></span>
+        <button class="btn ghost icon" data-act="logout" aria-label="Sign out" title="Sign out" id="logoutBtn"></button>
+      </div>
+    </div>
+  </aside>
+
+  <header class="topbar">
+    <button class="btn ghost icon menu-toggle" data-act="menu-open" aria-label="Open menu" id="menuBtn"></button>
+    <span class="topbar-title" id="topTitle"></span>
+    <label class="global-search">
+      <span class="search-icon" data-icon="search"></span>
+      <span class="sr">Find an item</span>
+      <input id="globalSearch" type="search" placeholder="Find an item" autocomplete="off">
+      <kbd>/</kbd>
+    </label>
+    <span class="top-right">
+      <span class="stamp" id="todayStamp"></span>
+      <span class="bell-wrap">
+        <button class="btn ghost icon bell" id="bellBtn" data-act="bell" aria-label="Notifications" aria-expanded="false" aria-controls="noticePanel"><span id="bellIcon"></span><span class="bell-count num" id="bellCount" hidden></span></button>
+        <div class="notice-panel" id="noticePanel" hidden></div>
+      </span>
+      <a class="balance-link num" id="balanceLink" href="#/balance" aria-label="Your balance"></a>
+    </span>
+  </header>
+
+  <div class="sheet"><div class="canvas" id="view" tabindex="-1"></div></div>
+</div>
+
+<!-- Sign in / create account -->
+<main id="auth" class="auth" hidden>
+  <section class="auth-stage" aria-label="About Rental">
+    <div class="brand"><span class="mark" data-mark></span><span class="brand-name">Rental</span></div>
+    <p class="stage-head">Rent what you need. Return when you’re done.</p>
+    <div class="stage-art" aria-hidden="true">
+      <img src="assets/brand/hero.webp" alt="" width="660" height="783">
+      <div class="float one"><span class="dot"><img src="assets/icons/laptop.webp" alt=""></span><span><b>Dell XPS 13 laptop</b><small>Free now at the desk</small></span></div>
+      <div class="float price"><span class="tag big">60,000 <small>so'm a day</small></span></div>
+      <div class="float two"><span class="dot"><img src="assets/icons/camera.webp" alt=""></span><span><b>Canon DSLR camera</b><small>Comes back on Friday</small></span></div>
+    </div>
+    <ul class="stage-facts">
+      <li>Pay by the day from your balance, with no deposit.</li>
+      <li>Bring it back early and the unused days are refunded.</li>
+      <li>A reminder arrives three days before the return date.</li>
+    </ul>
+  </section>
+  <section class="auth-panel">
+    <div class="auth-body">
+      <h1 id="authTitle">Sign in</h1>
+      <p class="auth-sub" id="authSub">Use your CAU student ID to pick up where you left off.</p>
+      <div class="tabs" role="tablist" aria-label="Account">
+        <button type="button" role="tab" id="tabLogin" aria-selected="true">Sign in</button>
+        <button type="button" role="tab" id="tabRegister" aria-selected="false">Create account</button>
+      </div>
+      <form id="authForm" novalidate>
+        <div class="field" id="nameField" hidden>
+          <label for="authName">Full name</label>
+          <input class="input" id="authName" name="name" autocomplete="name" maxlength="80">
+        </div>
+        <div class="field">
+          <label for="authId">CAU student ID</label>
+          <input class="input" id="authId" name="student_id" inputmode="numeric" autocomplete="username" maxlength="6" aria-describedby="idHint">
+          <p class="hint" id="idHint">6 digits, as on your student card.</p>
+        </div>
+        <div class="field">
+          <label for="authPassword">Password</label>
+          <div class="password-wrap">
+            <input class="input" id="authPassword" name="password" type="password" autocomplete="current-password" maxlength="128" aria-describedby="passwordHint">
+            <button type="button" class="password-toggle" id="passwordToggle" aria-label="Show password" aria-pressed="false"></button>
+          </div>
+          <p class="hint" id="passwordHint" hidden>At least 8 characters.</p>
+        </div>
+        <p class="form-error" id="authError" role="alert" hidden></p>
+        <p class="first-hint" id="firstHint" hidden>You are the first here, so this account will run the desk: adding items and seeing reports.</p>
+        <button class="btn primary wide" id="authSubmit" type="submit">Sign in</button>
+      </form>
+    </div>
+    <p class="auth-foot">A CAU student project. C++ and SQLite under the hood.</p>
+  </section>
+</main>
+
+<dialog id="rentDialog" class="modal" aria-labelledby="rentTitle"></dialog>
+<dialog id="itemDialog" class="modal" aria-labelledby="itemTitle"></dialog>
+<dialog id="rateDialog" class="modal small" aria-labelledby="rateTitle"></dialog>
+<dialog id="confirmDialog" class="modal small" aria-labelledby="confirmTitle"></dialog>
+<dialog id="drawer" class="drawer" aria-labelledby="drawerTitle"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
