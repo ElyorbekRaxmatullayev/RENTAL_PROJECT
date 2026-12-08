@@ -3,6 +3,10 @@
 // Passwords are never stored. Only a salted PBKDF2-SHA256 hash is kept, made by a
 // standard library: Windows CNG on Windows, OpenSSL on Linux. A session is a long
 // random token kept in an HttpOnly cookie; the database stores only the token's hash.
+//
+// AI acknowledgement: parts of this file were polished with help from an AI assistant
+// (Claude, by Anthropic): readability, comments and small corrections. The team reviewed
+// every change and can explain all of the code.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -194,7 +198,7 @@ Result registerUser(const Fields& form) {
 
     // The first person to register runs the desk.
     int admin = queryInt("SELECT COUNT(*) FROM people WHERE password IS NOT NULL;") == 0 ? 1 : 0;
-    if (!runSql("INSERT INTO people (name, student_id, password, is_admin) VALUES (?, ?, ?, ?);",
+    if (!runSql("INSERT INTO people (name, student_id, password, is_admin, joined_on) VALUES (?, ?, ?, ?, today());",
                 {name, studentId, hashPassword(password), admin}))
         return fail(500, "The account could not be saved.");
     return signedIn((int)lastInsertId());
@@ -232,4 +236,28 @@ Result currentUser(const string& token) {
     string json = userFromToken(token, user) ? userJson(user.id) : "null";
     long long accounts = queryInt("SELECT COUNT(*) FROM people WHERE password IS NOT NULL;");
     return {200, "{\"user\":" + json + ",\"hasAccounts\":" + (accounts ? "true" : "false") + "}"};
+}
+
+// ---------- profile ----------
+
+Result renameUser(const Fields& form, const User& user) {
+    string name = trim(field(form, "name"));
+    if (name.empty()) return fail(400, "Enter your name.");
+    if (name.size() > MAX_NAME) return fail(400, "That name is too long.");
+    runSql("UPDATE people SET name = ? WHERE id = ?;", {name, user.id});
+    return {200, "{\"ok\":true,\"message\":\"Name saved.\",\"user\":" + userJson(user.id) + "}"};
+}
+
+// A new password signs the account out everywhere except here.
+Result changePassword(const Fields& form, const User& user, const string& token) {
+    string current = field(form, "current");
+    string next = field(form, "password");
+    string stored = queryText("SELECT password FROM people WHERE id = ?;", {user.id});
+    if (current.size() > MAX_PASSWORD || !checkPassword(current, stored)) return fail(400, "Your current password is not right.");
+    if (next.size() < MIN_PASSWORD) return fail(400, "Use at least 8 characters for the new password.");
+    if (next.size() > MAX_PASSWORD) return fail(400, "That password is too long.");
+    if (next == current) return fail(400, "The new password is the same as the old one.");
+    runSql("UPDATE people SET password = ? WHERE id = ?;", {hashPassword(next), user.id});
+    runSql("DELETE FROM sessions WHERE person_id = ? AND token_hash <> ?;", {user.id, sha256(token)});
+    return {200, "{\"ok\":true,\"message\":\"Password changed. Other devices are signed out.\"}"};
 }

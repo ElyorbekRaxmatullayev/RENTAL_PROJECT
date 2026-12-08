@@ -1,4 +1,6 @@
 // The page only displays things and sends requests. Every rule lives in the C++ server.
+// AI acknowledgement: this file was written with help from an AI assistant (Claude, by Anthropic).
+// The team reviewed it and can explain it. It only displays data; every rule is in the C++ server.
 'use strict';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -20,6 +22,12 @@ const ICONS = {
   menu: line('<path d="M4 7h16M4 12h16M4 17h16"/>'),
   close: line('<path d="M6 6l12 12M18 6L6 18"/>'),
   search: line('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'),
+  heart: line('<path d="M12 20s-7-4.4-9.2-8.6C1.4 8.6 3 5 6.6 5c2 0 3.4 1.1 4.4 2.5C12 6.1 13.4 5 15.4 5 19 5 20.6 8.6 19.2 11.4 17 15.6 12 20 12 20z"/>'),
+  profile: line('<circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/>'),
+  moon: line('<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>'),
+  sun: line('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+  hold: line('<path d="M7 3h10v18l-5-4-5 4z"/>'),
+  queue: line('<circle cx="7" cy="8" r="2.5"/><circle cx="17" cy="8" r="2.5"/><path d="M2.5 19c.6-3 2.3-4.5 4.5-4.5s3.9 1.5 4.5 4.5M12.5 19c.6-3 2.3-4.5 4.5-4.5s3.9 1.5 4.5 4.5"/>'),
   eye: line('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
   eyeOff: line('<path d="M3 3l18 18M10.6 5.1A9.7 9.7 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.5 6.6C3.6 8.6 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.2-.9M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
 };
@@ -262,7 +270,7 @@ async function viewCatalogue(token) {
     <div class="title-row">
       <div><h1>Catalogue</h1><p class="sub" id="catSub">&nbsp;</p></div>
       <div class="title-actions">
-        ${isManager() ? '<button class="btn" data-act="add-item">Add item</button>' : ''}
+        <button class="btn" data-act="add-item">Add item</button>
       </div>
     </div>
     <div class="tabs tabs-row" role="tablist" aria-label="Status" id="catTabs"></div>
@@ -287,30 +295,35 @@ async function refreshCatalogue(token) {
   if (token !== navToken || !$('#catList')) return;
 
   $('#catSub').textContent = `${data.counts.free} of ${data.counts.total} free right now.`;
-  $('#catTabs').innerHTML = [['all', 'All', data.counts.total], ['free', 'Free', data.counts.free], ['out', 'Out', data.counts.out]]
+  $('#catTabs').innerHTML = [['all', 'All', data.counts.total], ['free', 'Free', data.counts.free], ['out', 'Out', data.counts.out], ['mine', 'Mine', data.counts.mine ?? 0], ['saved', 'Saved', data.counts.saved ?? 0]]
     .map(([id, label, n]) => `<button role="tab" data-act="cat-tab" data-id="${id}" aria-selected="${c.status === id}">${label} ${n}</button>`).join('');
   $('#catCategory').innerHTML = `<option value="">All categories</option>` + data.categories.map((x) => `<option value="${esc(x.category)}">${esc(x.category)} (${x.items})</option>`).join('');
   $('#catCategory').value = c.category;
   $('#catCount').textContent = `${data.items.length} ${data.items.length === 1 ? 'item' : 'items'}`;
 
   if (!data.items.length) {
-    $('#catList').innerHTML = `<div class="empty">Nothing here matches. <button class="card-link" data-act="cat-clear">Clear the filters</button></div>`;
+    const plain = !c.q && !c.category;
+    $('#catList').innerHTML = c.status === 'mine' && plain
+      ? `<div class="empty">You have not put anything up for rent yet. <button class="card-link" data-act="add-item">Add an item</button></div>`
+      : c.status === 'saved' && plain
+      ? `<div class="empty">Tap the heart on an item to save it here for later.</div>`
+      : `<div class="empty">Nothing here matches. <button class="card-link" data-act="cat-clear">Clear the filters</button></div>`;
     return;
   }
   const cards = data.items.map((i) => {
-    const status = i.rented ? (i.due_date ? dueStatus(i.days_left, i.due_date) : { text: 'Out', cls: '' }) : { text: 'Free', cls: 'pos' };
-    const mine = i.rented && i.holder_id === state.user.id;
-    let action = '';
-    if (!i.rented) action = `<button class="btn primary" data-act="rent" data-id="${i.id}" aria-label="Rent ${esc(i.name)}">Rent</button>`;
-    else if (mine || isManager()) action = `<button class="btn" data-act="return" data-id="${i.id}" data-name="${esc(i.name)}" aria-label="Return ${esc(i.name)}">Return</button>`;
-    const sub = i.rented && i.holder
+    const ownItem = i.owner_id === state.user.id;
+    const from = ownItem ? 'your item' : i.owner ? `from ${esc(i.owner)}` : '';
+    let sub = i.rented && i.holder
       ? `${esc(i.category)}, with ${esc(i.holder)}`
+      : from ? `${esc(i.category)}, ${from}`
       : `${esc(i.category)}, rented ${i.times_rented} ${i.times_rented === 1 ? 'time' : 'times'}`;
-    return `<article class="item-card${i.rented ? ' out' : ''}">
+    if (i.waiting) sub += `, ${i.waiting} waiting`;
+    return `<article class="item-card${i.rented || i.hold === 1 ? ' out' : ''}${i.hold === 2 ? ' held' : ''}">
       <button class="item-link" data-act="item" data-id="${i.id}">${glyph(i.name, i.category, 'tile')}<span class="t"><span class="name">${esc(i.name)}</span><small>${sub}</small></span></button>
-      ${pill(status)}
+      ${pill(itemStatus(i))}
+      ${heartButton(i)}
       ${i.ratings ? ratingBadge(i.rating, i.ratings) : ''}
-      <div class="item-card-foot"><span class="tag">${nf.format(i.price_per_day)} <small>so'm a day</small></span>${action}</div>
+      <div class="item-card-foot"><span class="tag">${nf.format(i.price_per_day)} <small>so'm a day</small></span><span class="card-actions">${itemActions(i, false)}</span></div>
     </article>`;
   }).join('');
   $('#catList').innerHTML = `<div class="cat-grid">${cards}</div>`;
@@ -355,7 +368,20 @@ async function viewMy(token) {
     </div>
     ${d.out.length
       ? `<div class="table-wrap"><table class="stack"><thead><tr><th>Item</th><th>Return</th><th>Time used</th><th class="n">Cost so far</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<div class="empty art"><img src="assets/icons/box.webp" alt=""><p>Your rentals will appear here.</p><a class="card-link" href="#/catalogue">Browse the catalogue</a></div>`}`);
+      : `<div class="empty art"><img src="assets/icons/box.webp" alt=""><p>Your rentals will appear here.</p><a class="card-link" href="#/catalogue">Browse the catalogue</a></div>`}
+    ${(d.holds || []).length || (d.waiting || []).length ? `<div class="report-grid">
+      <section class="panel" aria-labelledby="holdsTitle"><header><h2 id="holdsTitle">Held for you</h2><span class="meta">Rent before the hold ends</span></header>
+        ${(d.holds || []).length ? `<div class="rows">${d.holds.map((h) => `<div class="row">${glyph(h.item, h.category)}
+          <button class="item-link grow" data-act="item" data-id="${h.item_id}"><span class="t"><span class="name">${esc(h.item)}</span><small>Until the end of ${esc(dayDate(h.held_until))}</small></span></button>
+          <button class="btn ghost" data-act="release" data-id="${h.item_id}">Release</button><button class="btn primary" data-act="rent" data-id="${h.item_id}">Rent</button></div>`).join('')}</div>`
+          : '<div class="empty">Hold a free item from its card to keep it for a day.</div>'}
+      </section>
+      <section class="panel" aria-labelledby="queueTitle"><header><h2 id="queueTitle">Your queue</h2><span class="meta">You get a day to rent it when it is your turn</span></header>
+        ${(d.waiting || []).length ? `<div class="rows">${d.waiting.map((w) => `<div class="row">${glyph(w.item, w.category)}
+          <button class="item-link grow" data-act="item" data-id="${w.item_id}"><span class="t"><span class="name">${esc(w.item)}</span><small>${w.due_date ? `Due back ${esc(dayDate(w.due_date))}` : 'Held for someone now'}</small></span></button>
+          <span class="place num" title="Your place in the queue">#${w.place}</span><button class="btn ghost" data-act="leave" data-id="${w.item_id}">Leave</button></div>`).join('')}</div>`
+          : '<div class="empty">Join the waitlist of an item that is out, and it comes to you next.</div>'}
+      </section></div>` : ''}`);
 }
 
 async function viewHistory(token) {
@@ -564,36 +590,37 @@ async function openItem(id) {
   const reviews = data.reviews || [];   // older servers send no ratings
   const mine = current && current.person_id === state.user.id;
   const manager = isManager();
-  let status, action = '';
-  if (!item.rented) {
-    status = '<span class="pill pos">Free</span>';
-    action = `<button class="btn primary" data-act="rent" data-id="${item.id}">Rent this item</button>`;
-  } else {
-    status = current ? pill(dueStatus(current.days_left, current.due_date)) : '<span class="pill">Out</span>';
-    if (mine || manager) action = `<button class="btn primary" data-act="return" data-id="${item.id}" data-name="${esc(item.name)}">Return</button>`;
-  }
+  const ownItem = item.owner_id === state.user.id;
+  const canManage = manager || ownItem;
+  const status = pill(itemStatus({ ...item, due_date: current?.due_date, days_left: current?.days_left, holder_id: current?.person_id }));
+  const action = itemActions({ ...item, holder_id: current?.person_id }, true);
   const drawer = $('#drawer');
   drawer.innerHTML = `<div class="dialog-body">
     <div class="dialog-head"><h2 id="drawerTitle">${esc(item.name)}<small>${esc(item.category)}</small></h2>
+      ${heartButton(item, true)}
       <button class="btn ghost icon" data-act="drawer-close" aria-label="Close">${ICONS.close}</button></div>
     <div class="drawer-hero">${glyph(item.name, item.category, true)}
       <div><div>${status}</div><div><span class="tag big">${nf.format(item.price_per_day)} <small>so'm a day</small></span></div></div></div>
     <dl class="facts">
       ${current ? `<div><dt>With</dt><dd>${esc(current.person)}</dd></div><div><dt>Comes back</dt><dd>${esc(dayDate(current.due_date))}</dd></div>` : ''}
+      <div><dt>Listed by</dt><dd>${ownItem ? 'You' : item.owner ? esc(item.owner) : 'Rental desk'}</dd></div>
       <div><dt>Rating</dt><dd>${ratingBadge(item.rating, item.ratings)}</dd></div>
       <div><dt>Times rented</dt><dd>${item.times_rented}</dd></div>
-      ${manager ? `<div><dt>Earned so far</dt><dd>${som(item.earned)}</dd></div>` : ''}
+      ${item.hold ? `<div><dt>Held</dt><dd>${item.hold === 2 ? 'For you' : 'For someone'}, until ${esc(dayDate(item.held_until))}</dd></div>` : ''}
+      ${item.waiting ? `<div><dt>Queue</dt><dd>${item.waiting} waiting${item.my_place ? `, you are number ${item.my_place}` : ''}</dd></div>` : ''}
+      ${item.saved_by ? `<div><dt>Saved by</dt><dd>${item.saved_by} ${item.saved_by === 1 ? 'person' : 'people'}</dd></div>` : ''}
+      ${canManage ? `<div><dt>${ownItem ? 'You earned' : 'Earned so far'}</dt><dd>${som(item.earned)}</dd></div>` : ''}
     </dl>
     ${action ? `<div class="drawer-actions">${action}</div>` : ''}
-    <section><h3>${manager ? 'Last rentals' : 'My past rentals'}</h3>
-      ${past.length ? `<div class="rows">${past.map((p) => `<div class="row"><div class="grow"><span class="name">${manager ? esc(p.person) : 'You'}</span><small>${esc(shortDate(p.start_date))} to ${esc(shortDate(p.returned_date))}</small></div><div class="amount">${som(p.total)}</div></div>`).join('')}</div>`
+    <section><h3>${canManage ? 'Last rentals' : 'My past rentals'}</h3>
+      ${past.length ? `<div class="rows">${past.map((p) => `<div class="row"><div class="grow"><span class="name">${canManage ? esc(p.person) : 'You'}</span><small>${esc(shortDate(p.start_date))} to ${esc(shortDate(p.returned_date))}</small></div><div class="amount">${som(p.total)}</div></div>`).join('')}</div>`
         : '<p class="muted" style="margin-top:8px">Nothing finished yet.</p>'}
     </section>
     ${reviews.length ? `<section><h3>Ratings</h3>${reviews.map((r) => `<div class="review">
       <div class="review-head"><span style="font-weight:500">${esc(r.person)}</span><span class="rate"><span class="rate-star" aria-hidden="true">★</span> ${r.rating}<span class="sr"> out of 5</span></span></div>
       ${r.review ? `<p class="muted">${esc(r.review)}</p>` : ''}
     </div>`).join('')}</section>` : ''}
-    ${manager ? `<div class="drawer-actions"><button class="btn" data-act="edit-item" data-id="${item.id}" data-name="${esc(item.name)}" data-category="${esc(item.category)}" data-price="${item.price_per_day}">Edit</button>
+    ${canManage ? `<div class="drawer-actions"><button class="btn" data-act="edit-item" data-id="${item.id}" data-name="${esc(item.name)}" data-category="${esc(item.category)}" data-price="${item.price_per_day}">Edit</button>
       <button class="btn danger" data-act="retire" data-id="${item.id}" data-name="${esc(item.name)}" ${item.rented ? 'disabled title="It must be back at the desk first"' : ''}>Remove from catalogue</button></div>` : ''}
   </div>`;
   if (!drawer.open) drawer.showModal();
@@ -607,7 +634,7 @@ async function openRent(itemId) {
   const box = $('#rentDialog');
   let freeItems = [], people = [];
   try {
-    freeItems = (await api('items?status=free')).items;
+    freeItems = (await api('items?status=free')).items.filter((i) => i.owner_id !== state.user.id);   // not your own
     if (isManager()) people = (await api('people')).people;
   } catch (e) { toast(e.message, true); return; }
   if (!freeItems.length) { toast('Every item is out right now.', true); return; }
@@ -782,7 +809,7 @@ function openNotice(index) {
   if (!n) return;
   if (n.kind === 'rate') openRate(n.rental_id, n.item);
   else if (n.kind === 'money') location.hash = '#/balance';
-  else if (n.kind === 'desk') openItem(n.item_id);
+  else if (n.kind === 'desk' || n.kind === 'hold') openItem(n.item_id);
   else location.hash = '#/my';
 }
 
@@ -795,6 +822,7 @@ async function openItemForm(existing) {
   const box = $('#itemDialog');
   box.innerHTML = `<form class="dialog-body" id="itemForm" novalidate>
     <div class="dialog-head"><h2 id="itemTitle">${existing ? 'Edit item' : 'Add item'}</h2><button type="button" class="btn ghost icon" data-act="item-close" aria-label="Close">${ICONS.close}</button></div>
+    ${existing || isManager() ? '' : '<p class="muted">It is listed under your name. You can change or remove it, and when someone rents it the rent comes to your balance.</p>'}
     <div class="field"><label for="itemName">Name</label><input class="input" id="itemName" maxlength="80" value="${esc(existing?.name ?? '')}"></div>
     <div class="field"><label for="itemCategory">Category</label><input class="input" id="itemCategory" maxlength="80" list="categoryList" value="${esc(existing?.category ?? '')}">
       <datalist id="categoryList">${categories.map((c) => `<option value="${esc(c.category)}">`).join('')}</datalist></div>
@@ -823,6 +851,155 @@ async function submitItem(event) {
   }
 }
 
+
+// ---------- holds, the waitlist and saved items ----------
+
+// What a card says about an item: out, free, or held.
+function itemStatus(i) {
+  if (i.rented) return i.holder_id === state.user.id ? { text: 'With you', cls: 'warn' } : i.due_date ? dueStatus(i.days_left, i.due_date) : { text: 'Out', cls: '' };
+  if (i.hold === 2) return { text: 'Held for you', cls: 'hold' };
+  if (i.hold === 1) return { text: 'Reserved', cls: '' };
+  return { text: 'Free', cls: 'pos' };
+}
+
+// The buttons an item offers this person. big = the item drawer, with full words.
+function itemActions(i, big) {
+  const name = esc(i.name);
+  const ownItem = i.owner_id === state.user.id;
+  const mine = i.rented && i.holder_id === state.user.id;
+  const b = (act, label, cls = '', icon = '') => `<button class="btn ${cls}" data-act="${act}" data-id="${i.id}" data-name="${name}" aria-label="${label} ${name}">${icon}${label}</button>`;
+  const queue = i.my_place ? b('leave', big ? `Leave the queue (you are #${i.my_place})` : `#${i.my_place} in queue`, 'queued', big ? '' : ICONS.queue)
+                           : b('wait', big ? 'Join the waitlist' : 'Waitlist', '', ICONS.queue);
+  if (ownItem) return i.rented && isManager() ? b('return', 'Return') : b('item', big ? 'Manage' : 'Manage');
+  if (mine || (i.rented && isManager())) return b('return', 'Return', big ? 'primary' : '');
+  if (i.rented || i.hold === 1) return queue;
+  if (i.hold === 2) return (big ? b('release', 'Release the hold', 'ghost') : '') + b('rent', big ? 'Rent this item' : 'Rent', 'primary');
+  return b('hold', big ? 'Hold for a day' : 'Hold', big ? '' : 'ghost icon-text', ICONS.hold) + b('rent', big ? 'Rent this item' : 'Rent', 'primary');
+}
+
+function heartButton(i, inDrawer) {
+  return `<button class="heart${i.saved ? ' on' : ''}${inDrawer ? ' in-drawer' : ''}" data-act="save" data-id="${i.id}" aria-pressed="${i.saved ? 'true' : 'false'}" aria-label="${i.saved ? 'Remove from saved' : 'Save'} ${esc(i.name)}">${ICONS.heart}</button>`;
+}
+
+async function itemCall(el, what) {
+  el.disabled = true;
+  try {
+    const result = await api(`items/${el.dataset.id}/${what}`, {});
+    toast(result.message);
+    const open = $('#drawer').open;
+    await refresh();
+    if (open) openItem(el.dataset.id);
+  } catch (e) { toast(e.message, true); el.disabled = false; }
+}
+
+async function toggleSave(el) {
+  const on = el.getAttribute('aria-pressed') !== 'true';
+  for (const h of document.querySelectorAll(`.heart[data-id="${el.dataset.id}"]`)) {   // answer at once, then ask the server
+    h.classList.toggle('on', on);
+    h.setAttribute('aria-pressed', String(on));
+  }
+  try {
+    const result = await api(`items/${el.dataset.id}/save`, {});
+    toast(result.message);
+    if (state.catalogue.status === 'saved' && location.hash.startsWith('#/catalogue')) refreshCatalogue(navToken).catch(showViewError);
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------- profile ----------
+
+async function viewProfile(token) {
+  const d = await api('profile');
+  if (token !== navToken) return;
+  const p = d.person, s = d.stats;
+  const initials = p.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+  const earnedCount = d.badges.filter((x) => x.earned).length;
+  const top = d.categories.length ? Math.max(...d.categories.map((c) => c.rentals)) : 1;
+  const theme = storedTheme();
+  setHtmlAndCharts(`
+    <div class="profile-hero">
+      <span class="profile-avatar" aria-hidden="true">${esc(initials)}</span>
+      <div class="profile-who"><h1>${esc(p.name)}</h1>
+        <p>${p.is_admin ? 'Desk manager' : 'Student'} · ID ${esc(p.student_id)}${p.joined_on ? ` · Joined ${esc(shortDate(p.joined_on))} ${p.joined_on.slice(0, 4)}` : ''}</p></div>
+      <a class="profile-balance" href="#/balance"><span>Balance</span><b class="num">${nf.format(p.balance)} <small>so'm</small></b></a>
+    </div>
+    <div class="kpis" style="margin-top:var(--gap)">
+      <div class="kpi"><div class="kpi-label">Rentals</div><div class="kpi-value">${s.rentals}</div><div class="delta">${s.returned} returned${s.late ? `, ${s.late} late` : ', all on time'}</div></div>
+      <div class="kpi"><div class="kpi-label">Days rented</div><div class="kpi-value">${s.days}</div><div class="delta">instead of buying</div></div>
+      <div class="kpi"><div class="kpi-label">Spent on rent</div><div class="kpi-value">${nf.format(s.spent)}<small>so'm</small></div><div class="delta">${s.rated} ${s.rated === 1 ? 'rating' : 'ratings'} given</div></div>
+      <div class="kpi"><div class="kpi-label">Earned lending</div><div class="kpi-value">${nf.format(s.earned)}<small>so'm</small></div><div class="delta">${s.listed} ${s.listed === 1 ? 'item' : 'items'} listed</div></div>
+    </div>
+    <div class="report-grid">
+      <section class="panel wide-col" aria-labelledby="badgeTitle"><header><h2 id="badgeTitle">Badges</h2><span class="meta">${earnedCount} of ${d.badges.length} earned</span></header>
+        <ul class="badges">${d.badges.map((x) => `<li class="badge${x.earned ? ' earned' : ''}"><span class="badge-icon" aria-hidden="true">${BADGE_ICONS[x.id] || '★'}</span><span><b>${esc(x.title)}</b><small>${esc(x.text)}</small></span>${x.earned ? '<span class="sr">Earned</span>' : '<span class="sr">Not yet</span>'}</li>`).join('')}</ul>
+      </section>
+      <section class="panel" aria-labelledby="catTitle"><header><h2 id="catTitle">What you rent most</h2><a class="card-link" href="#/history">History</a></header>
+        ${d.categories.length ? `<ul class="cat-bars">${d.categories.map((c) => `<li><span>${esc(c.category)}</span><span class="cat-bar"><i style="width:${(c.rentals / top) * 100}%"></i></span><b class="num">${c.rentals}</b></li>`).join('')}</ul>`
+          : '<div class="empty">Your first rental will show up here.</div>'}
+        <p class="profile-saved">${ICONS.heart}<span>${s.saved} saved ${s.saved === 1 ? 'item' : 'items'}</span><button class="card-link" data-act="go-saved">Open Saved</button></p>
+      </section>
+      <section class="panel" aria-labelledby="setTitle"><header><h2 id="setTitle">Settings</h2></header>
+        <div class="settings">
+          <div class="field"><span class="label">Theme</span>
+            <div class="segmented" role="group" aria-label="Theme">${[['light', 'Light'], ['dark', 'Dark'], ['system', 'Like my device']].map(([id, label]) => `<button type="button" data-act="theme" data-id="${id}" aria-pressed="${theme === id}">${label}</button>`).join('')}</div></div>
+          <form id="nameForm" class="field"><label for="profileName">Name</label>
+            <div class="inline-form"><input class="input" id="profileName" name="name" maxlength="80" value="${esc(p.name)}" autocomplete="name"><button class="btn" type="submit">Save</button></div></form>
+          <form id="passwordForm" class="settings-pass"><span class="label">Change password</span>
+            <input class="input" name="current" type="password" placeholder="Current password" autocomplete="current-password" aria-label="Current password" maxlength="128">
+            <input class="input" name="password" type="password" placeholder="New password, 8 characters or more" autocomplete="new-password" aria-label="New password" maxlength="128">
+            <p class="form-error" id="passwordError" role="alert" hidden></p>
+            <button class="btn" type="submit">Change password</button></form>
+        </div>
+      </section>
+    </div>`);
+}
+
+const BADGE_ICONS = { first: '🎉', regular: '🔁', 'on-time': '⏱️', critic: '⭐', lender: '🤝', collector: '💜' };
+
+async function submitName(event) {
+  event.preventDefault();
+  try {
+    const result = await api('profile/name', { name: $('#profileName').value });
+    state.user = { ...state.user, ...result.user };
+    toast(result.message);
+    showApp();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function submitPassword(event) {
+  event.preventDefault();
+  const form = event.target, error = $('#passwordError');
+  error.hidden = true;
+  try {
+    const result = await api('profile/password', { current: form.current.value, password: form.password.value });
+    form.reset();
+    toast(result.message);
+  } catch (e) { error.textContent = e.message; error.hidden = false; }
+}
+
+// ---------- theme ----------
+
+const THEME_KEY = 'rental-theme';
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function storedTheme() { try { return localStorage.getItem(THEME_KEY) || 'system'; } catch { return 'system'; } }
+function currentTheme() { const t = storedTheme(); return t === 'system' ? (darkQuery.matches ? 'dark' : 'light') : t; }
+function applyTheme() {
+  const t = currentTheme();
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#0f0e26' : '#17163a');
+  const btn = $('#themeBtn');
+  if (btn) { btn.innerHTML = t === 'dark' ? ICONS.sun : ICONS.moon; btn.setAttribute('aria-label', t === 'dark' ? 'Use the light theme' : 'Use the dark theme'); }
+  for (const b of document.querySelectorAll('[data-act="theme"][data-id]')) b.setAttribute('aria-pressed', String(b.dataset.id === storedTheme()));
+}
+function setTheme(t) {
+  try { localStorage.setItem(THEME_KEY, t); } catch { /* the choice lasts for this visit */ }
+  document.documentElement.classList.add('theme-switching');
+  applyTheme();
+  if (location.hash.startsWith('#/desk') || location.hash.startsWith('#/reports')) route();   // charts read the colours once
+  setTimeout(() => document.documentElement.classList.remove('theme-switching'), 260);
+}
+darkQuery.addEventListener('change', () => { if (storedTheme() === 'system') applyTheme(); });
+applyTheme();
+
 // ---------- actions ----------
 
 async function doReturn(id, name) {
@@ -837,6 +1014,7 @@ async function doReturn(id, name) {
       if (result.refund) text += ` ${somText(result.refund)} went back to the balance.`;
       if (result.extra) text += ` ${somText(result.extra)} was taken for late days.`;
     }
+    if (result.held_for_next) text += ' It is now held for the next person in the queue.';
     toast(text);
     refresh();
     if (result.mine && result.rental_id > 0) openRate(result.rental_id, name);
@@ -879,8 +1057,16 @@ const ACTIONS = {
   'demo-clear': () => clearDemoScenarios(),
   'go-topup': (el) => { state.topupPrefill = el.dataset.id; $('#rentDialog').close(); location.hash = '#/balance'; },
   'cat-tab': (el) => { state.catalogue.status = el.dataset.id; refreshCatalogue(navToken).catch(showViewError); },
+  'go-saved': () => { Object.assign(state.catalogue, { status: 'saved', category: '', q: '' }); location.hash = '#/catalogue'; },
   'cat-clear': () => { Object.assign(state.catalogue, { status: 'all', category: '', q: '' }); $('#globalSearch').value = ''; route(); },
   weeks: (el) => { state.reportWeeks = Number(el.dataset.id); route(); },
+  hold: (el) => itemCall(el, 'hold'),
+  release: (el) => itemCall(el, 'release'),
+  wait: (el) => itemCall(el, 'wait'),
+  leave: (el) => itemCall(el, 'leave'),
+  save: (el) => toggleSave(el),
+  theme: (el) => setTheme(el.dataset.id || (currentTheme() === 'dark' ? 'light' : 'dark')),
+  profile: () => { location.hash = '#/profile'; },
 };
 
 document.addEventListener('click', (event) => {
@@ -895,6 +1081,8 @@ document.addEventListener('submit', (event) => {
   if (event.target.id === 'itemForm') submitItem(event);
   if (event.target.id === 'topupForm') submitTopUp(event);
   if (event.target.id === 'rateForm') submitRate(event);
+  if (event.target.id === 'nameForm') submitName(event);
+  if (event.target.id === 'passwordForm') submitPassword(event);
 });
 
 let searchTimer;
@@ -952,6 +1140,7 @@ const NAV = [
   { id: 'my', label: 'My things', view: viewMy },
   { id: 'balance', label: 'Balance', view: viewBalance },
   { id: 'history', label: 'History', view: viewHistory },
+  { id: 'profile', label: 'Profile', view: viewProfile },
   { id: 'reports', label: 'Reports', view: viewReports, manager: true },
   { id: 'demo', label: 'Demo', view: viewDemo, manager: true },
 ];

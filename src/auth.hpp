@@ -14,3 +14,7 @@ Result currentUser(const std::string& token);
 
 // Finds the person a session token belongs to. Returns false if it is missing or expired.
 bool userFromToken(const std::string& token, User& user);
+
+// Profile: change the name, or the password (which signs out every other device).
+Result renameUser(const Fields& form, const User& user);
+Result changePassword(const Fields& form, const User& user, const std::string& token);

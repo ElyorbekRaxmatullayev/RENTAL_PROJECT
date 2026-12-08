@@ -1,3 +1,5 @@
+// AI acknowledgement: this file was written with help from an AI assistant (Claude, by Anthropic).
+// The team reviewed it and can explain it. It only displays data; every rule is in the C++ server.
 // tasteskill / charts.js — small, dependency-free charts for app screens, drawn in SVG from your data.
 // They follow references/app-screens.md: one question per chart, one series that matters, 3–5 quiet
 // horizontal gridlines, round ticks that top out above the largest value, 2px straight lines with no

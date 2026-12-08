@@ -1,0 +1,15 @@
+# build output
+build/
+*.obj
+*.pdb
+*.ilk
+rental-linux
+
+# data created when the program runs
+rental.db
+rental.db-*
+*.log
+
+# local helper folders
+_backup_before_redesign/
+RENTAL_github_changes/

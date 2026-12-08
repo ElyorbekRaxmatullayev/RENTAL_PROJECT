@@ -3,6 +3,10 @@
 //   rental.exe            start on http://127.0.0.1:8080 and open the browser
 //   rental.exe 9000       use another port
 //   rental.exe --no-open  do not open the browser
+//
+// AI acknowledgement: parts of this file were polished with help from an AI assistant
+// (Claude, by Anthropic): readability, comments and small corrections. The team reviewed
+// every change and can explain all of the code.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -53,6 +57,7 @@ struct Request {
     string method, path;
     Fields query, form;
     string origin, host, token;
+    string range;               // "bytes=0-1023": a player asking for part of a file
     bool https = false;         // set by the HTTPS proxy in front of this program
 };
 
@@ -61,6 +66,8 @@ struct Response {
     string type = "application/json; charset=utf-8";
     string body;
     string extraHeaders;
+    fs::path file;              // when set, this part of the file is sent instead of the body
+    long long fileStart = 0, fileLength = 0;
 };
 
 // ---------- text helpers ----------
@@ -109,6 +116,8 @@ static string lower(string text) {
 static const char* statusText(int status) {
     switch (status) {
         case 200: return "OK";
+        case 206: return "Partial Content";
+        case 416: return "Range Not Satisfiable";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
         case 402: return "Payment Required";
@@ -158,10 +167,15 @@ static Response routeApi(const Request& request, const vector<string>& parts) {
         return toResponse({401, "{\"error\":\"Please sign in.\"}"});
 
     Response managerOnly = toResponse({403, "{\"error\":\"Only the desk manager can do that.\"}"});
+    refreshHolds();   // holds that ran out pass to the next person before anything is read
+
+    if (get && n == 2 && first == "profile") return toResponse(profile(user));
+    if (post && n == 3 && first == "profile" && parts[2] == "name") return toResponse(renameUser(request.form, user));
+    if (post && n == 3 && first == "profile" && parts[2] == "password") return toResponse(changePassword(request.form, user, request.token));
 
     if (get && n == 2 && first == "desk") return toResponse(desk(user));
-    if (get && n == 2 && first == "items") return toResponse(listItems(request.query));
-    if (post && n == 2 && first == "items") return user.admin ? toResponse(addItem(request.form)) : managerOnly;
+    if (get && n == 2 && first == "items") return toResponse(listItems(request.query, user));
+    if (post && n == 2 && first == "items") return toResponse(addItem(request.form, user));
     if (get && n == 2 && first == "quote") return toResponse(quote(request.query, user));
     if (get && n == 2 && first == "notifications") return toResponse(notifications(user));
     if (post && n == 3 && first == "notifications" && parts[2] == "read") return toResponse(markNotificationsRead(user));
@@ -192,10 +206,15 @@ static Response routeApi(const Request& request, const vector<string>& parts) {
     if (n >= 3 && parseInt(parts[2], id)) {
         if (first == "items" && n == 3 && get) return toResponse(itemDetail(id, user));
         if (first == "items" && n == 4 && post) {
-            if (parts[3] == "update") return user.admin ? toResponse(updateItem(id, request.form)) : managerOnly;
-            if (parts[3] == "retire") return user.admin ? toResponse(retireItem(id)) : managerOnly;
+            if (parts[3] == "update") return toResponse(updateItem(id, request.form, user));
+            if (parts[3] == "retire") return toResponse(retireItem(id, user));
             if (parts[3] == "rent") return toResponse(rentItem(id, request.form, user));
             if (parts[3] == "return") return toResponse(returnItem(id, user));
+            if (parts[3] == "hold") return toResponse(holdItem(id, user));
+            if (parts[3] == "release") return toResponse(releaseHold(id, user));
+            if (parts[3] == "wait") return toResponse(joinWaitlist(id, user));
+            if (parts[3] == "leave") return toResponse(leaveWaitlist(id, user));
+            if (parts[3] == "save") return toResponse(toggleSaved(id, user));
         }
         if (first == "rentals" && n == 4 && post && parts[3] == "extend")
             return toResponse(extendRental(id, request.form, user));
@@ -217,10 +236,45 @@ static string contentType(const fs::path& file) {
     if (extension == ".jpg") return "image/jpeg";
     if (extension == ".webp") return "image/webp";
     if (extension == ".woff2") return "font/woff2";
+    if (extension == ".mp4") return "video/mp4";
+    if (extension == ".webm") return "video/webm";
+    if (extension == ".vtt") return "text/vtt; charset=utf-8";
     return "application/octet-stream";
 }
 
-static Response serveFile(string path) {
+// Video players ask for a file in parts ("bytes=START-END", "bytes=START-" or "bytes=-LAST"),
+// which is how they seek. Returns 1 for a part that can be sent, 0 to send the whole file
+// (a form this server does not handle, such as several parts), and -1 for a part outside the file.
+static int readRange(const string& header, long long size, long long& start, long long& end) {
+    if (header.rfind("bytes=", 0) != 0 || header.find(',') != string::npos) return 0;
+    string spec = header.substr(6);
+    size_t dash = spec.find('-');
+    if (dash == string::npos) return 0;
+    auto number = [](const string& text, long long& value) {
+        if (text.empty() || text.size() > 18) return false;
+        for (unsigned char c : text)
+            if (!isdigit(c)) return false;
+        value = stoll(text);
+        return true;
+    };
+    string first = spec.substr(0, dash), last = spec.substr(dash + 1);
+    if (first.empty()) {
+        long long suffix = 0;
+        if (!number(last, suffix)) return 0;
+        if (suffix == 0 || size == 0) return -1;
+        start = max(0LL, size - suffix);
+        end = size - 1;
+        return 1;
+    }
+    if (!number(first, start)) return 0;
+    if (last.empty()) end = size - 1;
+    else if (!number(last, end)) return 0;
+    if (start >= size || start > end) return -1;
+    if (end >= size) end = size - 1;
+    return 1;
+}
+
+static Response serveFile(string path, const string& range) {
     if (path.empty() || path[0] != '/') return notFound();
     if (path == "/") path = "/index.html";
     // Only files inside the web folder may be read.
@@ -228,15 +282,33 @@ static Response serveFile(string path) {
     fs::path wanted = fs::weakly_canonical(webFolder / fs::u8path(path.substr(1)), error);
     fs::path root = fs::weakly_canonical(webFolder, error);
     auto mismatch = std::mismatch(root.begin(), root.end(), wanted.begin(), wanted.end());
-    if (error || mismatch.first != root.end() || !fs::is_regular_file(wanted, error)) return notFound();
+    if (error || mismatch.first != root.end()) return notFound();
+    // A folder is shown by its index.html, so /video opens web/video/index.html.
+    if (fs::is_directory(wanted, error)) wanted /= "index.html";
+    if (!fs::is_regular_file(wanted, error)) return notFound();
 
-    ifstream in(wanted, ios::binary);
-    stringstream content;
-    content << in.rdbuf();
+    long long size = (long long)fs::file_size(wanted, error);
+    if (error) return notFound();
+
+    // The file is sent from disk in pieces, never read into memory whole.
     Response r;
     r.type = contentType(wanted);
-    r.body = content.str();
-    r.extraHeaders = "Cache-Control: no-cache\r\n";
+    r.file = wanted;
+    r.fileLength = size;
+    r.extraHeaders = "Cache-Control: no-cache\r\nAccept-Ranges: bytes\r\n";
+
+    long long start = 0, end = size - 1;
+    int part = range.empty() ? 0 : readRange(range, size, start, end);
+    if (part < 0) {
+        r.status = 416;
+        r.fileLength = 0;
+        r.extraHeaders += "Content-Range: bytes */" + to_string(size) + "\r\n";
+    } else if (part > 0) {
+        r.status = 206;
+        r.fileStart = start;
+        r.fileLength = end - start + 1;
+        r.extraHeaders += "Content-Range: bytes " + to_string(start) + "-" + to_string(end) + "/" + to_string(size) + "\r\n";
+    }
     return r;
 }
 
@@ -273,6 +345,8 @@ static bool readRequest(SOCKET client, Request& request, int& problem) {
                         request.host = value;
                     } else if (key == "x-forwarded-proto") {
                         request.https = value == "https";
+                    } else if (key == "range") {
+                        request.range = value;
                     } else if (key == "cookie") {
                         size_t at = value.find("session=");
                         if (at != string::npos) request.token = value.substr(at + 8, value.find(';', at) - (at + 8));
@@ -295,12 +369,28 @@ static bool readRequest(SOCKET client, Request& request, int& problem) {
     return true;
 }
 
-static void sendAll(SOCKET client, const string& data) {
+static bool sendAll(SOCKET client, const char* data, size_t size) {
     size_t sent = 0;
-    while (sent < data.size()) {
-        int n = send(client, data.data() + sent, (int)min<size_t>(data.size() - sent, 65536), 0);
-        if (n <= 0) return;
+    while (sent < size) {
+        int n = send(client, data + sent, (int)min<size_t>(size - sent, 65536), 0);
+        if (n <= 0) return false;
         sent += (size_t)n;
+    }
+    return true;
+}
+
+static bool sendAll(SOCKET client, const string& data) { return sendAll(client, data.data(), data.size()); }
+
+// Sends one part of a file in 64 KB pieces, so a large video costs little memory.
+static void sendFilePart(SOCKET client, const fs::path& file, long long start, long long length) {
+    ifstream in(file, ios::binary);
+    if (!in || !in.seekg(start)) return;
+    vector<char> buffer(65536);
+    while (length > 0) {
+        in.read(buffer.data(), (streamsize)min<long long>(length, (long long)buffer.size()));
+        streamsize got = in.gcount();
+        if (got <= 0 || !sendAll(client, buffer.data(), (size_t)got)) return;
+        length -= got;
     }
 }
 
@@ -311,6 +401,7 @@ static void handleClient(SOCKET client) {
     timeval timeout{15, 0};
 #endif
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout);
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof timeout);   // a reader that stalls is dropped
 
     Request request;
     Response response;
@@ -328,7 +419,7 @@ static void handleClient(SOCKET client) {
         } else if (isApi) {
             response = routeApi(request, parts);
         } else if (request.method == "GET") {
-            response = serveFile(request.path);
+            response = serveFile(request.path, request.range);
         } else {
             response = toResponse({405, "{\"error\":\"Method not allowed.\"}"});
         }
@@ -345,11 +436,17 @@ static void handleClient(SOCKET client) {
 
     string head = "HTTP/1.1 " + to_string(response.status) + " " + statusText(response.status) + "\r\n";
     head += "Content-Type: " + response.type + "\r\n";
-    head += "Content-Length: " + to_string(response.body.size()) + "\r\n";
+    bool fromFile = !response.file.empty();
+    head += "Content-Length: " + to_string(fromFile ? response.fileLength : (long long)response.body.size()) + "\r\n";
     head += "X-Content-Type-Options: nosniff\r\n";
     head += response.extraHeaders;
     head += "Connection: close\r\n\r\n";
-    sendAll(client, head + response.body);
+    if (fromFile) {
+        if (sendAll(client, head) && response.fileLength > 0)
+            sendFilePart(client, response.file, response.fileStart, response.fileLength);
+    } else {
+        sendAll(client, head + response.body);
+    }
     shutdown(client, SD_SEND);
     closesocket(client);
 }

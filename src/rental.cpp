@@ -1,4 +1,8 @@
 // rental.cpp - the rental rules. The web page only displays what this file decides.
+//
+// AI acknowledgement: parts of this file were polished with help from an AI assistant
+// (Claude, by Anthropic): readability, comments and small corrections. The team reviewed
+// every change and can explain all of the code.
 #include "rental.hpp"
 
 #include <vector>
@@ -85,12 +89,117 @@ static const char* const ACTIVE_FROM =
     " FROM rentals r JOIN items i ON i.id = r.item_id JOIN people p ON p.id = r.person_id"
     " WHERE r.returned_date IS NULL";
 
+// ---------- holds and the waitlist ----------
+
+const int HOLD_LIMIT = 2;   // free items one person can hold at a time
+
+// hold: 0 = not held, 1 = held for someone else, 2 = held for you. Takes four user ids.
+static string holdColumns() {
+    return "CASE WHEN i.held_for IS NULL THEN 0 WHEN i.held_for = ? THEN 2 ELSE 1 END AS hold, i.held_until,"
+           " (SELECT COUNT(*) FROM waitlist w WHERE w.item_id = i.id) AS waiting,"
+           " (SELECT COUNT(*) FROM waitlist w2 WHERE w2.item_id = i.id AND w2.id <="
+           "   (SELECT w3.id FROM waitlist w3 WHERE w3.item_id = i.id AND w3.person_id = ?)) AS my_place,"
+           " EXISTS (SELECT 1 FROM favourites f WHERE f.item_id = i.id AND f.person_id = ?) AS saved,"
+           " (SELECT COUNT(*) FROM favourites f2 WHERE f2.item_id = i.id AND f2.person_id <> ?) AS saved_by";
+}
+
+// A free item goes to the first person in its queue, held until the end of tomorrow.
+// Returns true when someone got it. The owner of the item can never be in its queue.
+static bool holdForNext(long long id) {
+    auto next = queryRows(
+        "SELECT w.id, w.person_id FROM waitlist w JOIN items i ON i.id = w.item_id"
+        " WHERE w.item_id = ? AND i.rented = 0 AND i.retired = 0 ORDER BY w.id LIMIT 1;", {id});
+    if (next.empty()) {
+        runSql("UPDATE items SET held_for = NULL, held_until = NULL WHERE id = ?;", {id});
+        return false;
+    }
+    runSql("DELETE FROM waitlist WHERE id = ?;", {next[0][0]});
+    runSql("UPDATE items SET held_for = ?, held_until = date(today(), '+1 day') WHERE id = ?;", {next[0][1], id});
+    return true;
+}
+
+// Holds that ran out pass to the next person. Called before every signed-in request.
+void refreshHolds() {
+    auto expired = queryRows("SELECT id FROM items WHERE held_for IS NOT NULL AND held_until < today();");
+    for (const auto& row : expired) {
+        int id = 0;
+        if (parseInt(row[0], id)) holdForNext(id);
+    }
+}
+
+static long long ownerOf(int id) {
+    return queryInt("SELECT COALESCE(owner_id, 0) FROM items WHERE id = ? AND retired = 0;", {id}, -1);
+}
+
+Result holdItem(int id, const User& user) {
+    long long owner = ownerOf(id);
+    if (owner < 0) return fail(404, "That item does not exist.");
+    if (owner == user.id) return fail(409, "This is your own item, so you cannot hold it.");
+    if (queryInt("SELECT rented FROM items WHERE id = ?;", {id}))
+        return fail(409, "This item is out right now. Join the waitlist instead.");
+    long long heldFor = queryInt("SELECT COALESCE(held_for, 0) FROM items WHERE id = ?;", {id});
+    if (heldFor == user.id) return fail(409, "It is already held for you.");
+    if (heldFor > 0) return fail(409, "It is held for someone else. Join the waitlist to be next.");
+    if (queryInt("SELECT COUNT(*) FROM items WHERE held_for = ? AND retired = 0;", {user.id}) >= HOLD_LIMIT)
+        return fail(409, "You can hold up to " + to_string(HOLD_LIMIT) + " items at once. Rent or release one first.");
+    runSql("UPDATE items SET held_for = ?, held_until = date(today(), '+1 day')"
+           " WHERE id = ? AND rented = 0 AND held_for IS NULL;", {user.id, id});
+    if (changedRows() != 1) return fail(409, "Someone got to it first.");
+    return done("Held for you until the end of tomorrow. Nobody else can rent it before then.");
+}
+
+Result releaseHold(int id, const User& user) {
+    long long heldFor = queryInt("SELECT COALESCE(held_for, 0) FROM items WHERE id = ? AND retired = 0;", {id}, -1);
+    if (heldFor <= 0) return fail(409, "This item is not held.");
+    if (heldFor != user.id && !user.admin) return fail(403, "Only the person it is held for can release it.");
+    bool next = holdForNext(id);
+    return done(next ? "Released. It is now held for the next person in the queue." : "Released. Anyone can rent it now.");
+}
+
+Result joinWaitlist(int id, const User& user) {
+    long long owner = ownerOf(id);
+    if (owner < 0) return fail(404, "That item does not exist.");
+    if (owner == user.id) return fail(409, "This is your own item.");
+    bool rented = queryInt("SELECT rented FROM items WHERE id = ?;", {id}) == 1;
+    long long heldFor = queryInt("SELECT COALESCE(held_for, 0) FROM items WHERE id = ?;", {id});
+    if (!rented && heldFor == 0) return fail(409, "It is free right now, so you can rent it straight away.");
+    if (heldFor == user.id) return fail(409, "It is already held for you.");
+    if (queryInt("SELECT COUNT(*) FROM rentals WHERE item_id = ? AND person_id = ? AND returned_date IS NULL;", {id, user.id}))
+        return fail(409, "You have this item right now.");
+    if (!runSql("INSERT OR IGNORE INTO waitlist (item_id, person_id, joined_on) VALUES (?, ?, today());", {id, user.id}))
+        return fail(500, "The waitlist could not be saved.");
+    long long place = queryInt(
+        "SELECT COUNT(*) FROM waitlist WHERE item_id = ? AND id <= (SELECT id FROM waitlist WHERE item_id = ? AND person_id = ?);",
+        {id, id, user.id});
+    string body = "{\"ok\":true,\"place\":" + to_string(place) + ",\"message\":" +
+        jsonString(place == 1 ? "You are next. When it comes back it is held for you for a day."
+                              : "You are number " + to_string(place) + " in the queue. We will tell you when it is your turn.") + "}";
+    return {200, body};
+}
+
+Result leaveWaitlist(int id, const User& user) {
+    runSql("DELETE FROM waitlist WHERE item_id = ? AND person_id = ?;", {id, user.id});
+    if (changedRows() != 1) return fail(409, "You are not in the queue for this item.");
+    return done("You left the queue.");
+}
+
+Result toggleSaved(int id, const User& user) {
+    if (ownerOf(id) < 0) return fail(404, "That item does not exist.");
+    runSql("DELETE FROM favourites WHERE person_id = ? AND item_id = ?;", {user.id, id});
+    bool saved = changedRows() == 0;
+    if (saved) runSql("INSERT INTO favourites (person_id, item_id) VALUES (?, ?);", {user.id, id});
+    return {200, string("{\"ok\":true,\"saved\":") + (saved ? "true" : "false") + ",\"message\":" +
+                 jsonString(saved ? "Saved. Find it under Saved in the catalogue." : "Removed from Saved.") + "}"};
+}
+
 // ---------- items ----------
 
-Result listItems(const Fields& query) {
+Result listItems(const Fields& query, const User& user) {
     string t = TODAY;
     string sql =
         "SELECT i.id, i.name, i.category, i.rented, i.price_per_day,"
+        " i.owner_id, (SELECT o.name FROM people o WHERE o.id = i.owner_id) AS owner,"
+        " " + holdColumns() + ","
         " p.name AS holder, r.person_id AS holder_id, r.due_date,"
         " CAST(julianday(r.due_date) - julianday(" + t + ") AS INTEGER) AS days_left,"
         " (SELECT COUNT(*) FROM rentals x WHERE x.item_id = i.id) AS times_rented,"
@@ -100,11 +209,13 @@ Result listItems(const Fields& query) {
         " LEFT JOIN rentals r ON r.item_id = i.id AND r.returned_date IS NULL"
         " LEFT JOIN people p ON p.id = r.person_id"
         " WHERE i.retired = 0";
-    Params params;
+    Params params = {user.id, user.id, user.id, user.id};
 
     string status = field(query, "status");
     if (status == "free") sql += " AND i.rented = 0";
     else if (status == "out") sql += " AND i.rented = 1";
+    else if (status == "mine") { sql += " AND i.owner_id = ?"; params.push_back(user.id); }
+    else if (status == "saved") { sql += " AND EXISTS (SELECT 1 FROM favourites f WHERE f.item_id = i.id AND f.person_id = ?)"; params.push_back(user.id); }
 
     string category = field(query, "category");
     if (!category.empty()) { sql += " AND i.category = ?"; params.push_back(category); }
@@ -122,8 +233,10 @@ Result listItems(const Fields& query) {
 
     string body = "{\"items\":" + queryJson(sql, params);
     body += ",\"counts\":" + queryOneJson(
-        "SELECT COUNT(*) AS total, COALESCE(SUM(rented = 0), 0) AS free, COALESCE(SUM(rented = 1), 0) AS out"
-        " FROM items WHERE retired = 0;");
+        "SELECT COUNT(*) AS total, COALESCE(SUM(rented = 0), 0) AS free, COALESCE(SUM(rented = 1), 0) AS out,"
+        " COALESCE(SUM(owner_id = ?), 0) AS mine,"
+        " (SELECT COUNT(*) FROM favourites f JOIN items x ON x.id = f.item_id WHERE f.person_id = ? AND x.retired = 0) AS saved"
+        " FROM items WHERE retired = 0;", {user.id, user.id});
     body += ",\"categories\":" + queryJson(
         "SELECT category, COUNT(*) AS items FROM items WHERE retired = 0 GROUP BY category ORDER BY category;");
     return {200, body + "}"};
@@ -132,19 +245,23 @@ Result listItems(const Fields& query) {
 Result itemDetail(int id, const User& user) {
     string item = queryOneJson(
         "SELECT i.id, i.name, i.category, i.rented, i.price_per_day, i.retired,"
+        " i.owner_id, (SELECT o.name FROM people o WHERE o.id = i.owner_id) AS owner,"
         " (SELECT COUNT(*) FROM rentals x WHERE x.item_id = i.id) AS times_rented,"
         " (SELECT ROUND(AVG(x.rating), 1) FROM rentals x WHERE x.item_id = i.id) AS rating,"
         " (SELECT COUNT(x.rating) FROM rentals x WHERE x.item_id = i.id) AS ratings,"
-        " CASE WHEN ? THEN (SELECT COALESCE(SUM(x.total), 0) FROM rentals x WHERE x.item_id = i.id) END AS earned"
-        " FROM items i WHERE i.id = ?;", {isAdmin(user), id});
+        " CASE WHEN ? OR i.owner_id = ? THEN (SELECT COALESCE(SUM(x.total), 0) FROM rentals x WHERE x.item_id = i.id) END AS earned,"
+        " " + holdColumns() +
+        " FROM items i WHERE i.id = ?;", {isAdmin(user), user.id, user.id, user.id, user.id, user.id, id});
     if (item == "null") return fail(404, "That item does not exist.");
 
+    // The owner of an item sees who rented it, like the manager does.
+    bool owner = queryInt("SELECT COUNT(*) FROM items WHERE id = ? AND owner_id = ?;", {id, user.id}) > 0;
     string current = queryOneJson("SELECT " + activeRentalColumns(user.admin) + ACTIVE_FROM + " AND i.id = ?;", {id});
     string past = queryJson(
         "SELECT r.id, p.name AS person, r.start_date, r.due_date, r.returned_date, r.total"
         " FROM rentals r JOIN people p ON p.id = r.person_id"
         " WHERE r.item_id = ? AND r.returned_date IS NOT NULL AND (? OR r.person_id = ?)"
-        " ORDER BY r.returned_date DESC, r.id DESC LIMIT 6;", {id, isAdmin(user), user.id});
+        " ORDER BY r.returned_date DESC, r.id DESC LIMIT 6;", {id, Param(user.admin || owner ? 1 : 0), user.id});
     string reviews = queryJson(
         "SELECT r.id, p.name AS person, r.rating, r.review, r.returned_date"
         " FROM rentals r JOIN people p ON p.id = r.person_id"
@@ -166,19 +283,42 @@ static bool readItemForm(const Fields& form, string& name, string& category, int
     return true;
 }
 
-Result addItem(const Fields& form) {
+const int MAX_LISTINGS = 20;   // items one person may have in the catalogue at a time
+
+// Anyone can put an item up for rent. It is theirs: they change it, remove it and earn its rent.
+// What the desk manager adds belongs to the rental desk itself (no owner).
+Result addItem(const Fields& form, const User& user) {
     string name, category, problem;
     int price = 0;
     if (!readItemForm(form, name, category, price, problem)) return fail(400, problem);
-    if (!runSql("INSERT INTO items (name, category, price_per_day) VALUES (?, ?, ?);", {name, category, price}))
+    if (!user.admin && queryInt("SELECT COUNT(*) FROM items WHERE owner_id = ? AND retired = 0;", {user.id}) >= MAX_LISTINGS)
+        return fail(409, "You can have up to " + to_string(MAX_LISTINGS) + " items in the catalogue. Remove one first.");
+    if (!runSql("INSERT INTO items (name, category, price_per_day, owner_id) VALUES (?, ?, ?, ?);",
+                {name, category, price, user.admin ? Param::none() : Param(user.id)}))
         return fail(500, "The item could not be saved.");
-    return done(name + " added to the catalogue.");
+    return done(user.admin ? name + " added to the catalogue."
+                           : name + " is in the catalogue. Its rent will come to your balance.");
 }
 
-Result updateItem(int id, const Fields& form) {
+// Who may change an item: its owner or the desk manager. Returns 0, 403 or 404.
+static int itemPermission(int id, const User& user) {
+    auto rows = queryRows("SELECT COALESCE(owner_id, 0) FROM items WHERE id = ? AND retired = 0;", {id});
+    if (rows.empty()) return 404;
+    int owner = 0;
+    parseInt(rows[0][0], owner);
+    return user.admin || (owner > 0 && owner == user.id) ? 0 : 403;
+}
+
+static Result notAllowed(int status) {
+    return status == 404 ? fail(404, "That item does not exist.")
+                         : fail(403, "Only the owner of this item or the desk manager can change it.");
+}
+
+Result updateItem(int id, const Fields& form, const User& user) {
     string name, category, problem;
     int price = 0;
     if (!readItemForm(form, name, category, price, problem)) return fail(400, problem);
+    if (int status = itemPermission(id, user)) return notAllowed(status);
     runSql("UPDATE items SET name = ?, category = ?, price_per_day = ? WHERE id = ? AND retired = 0;",
            {name, category, price, id});
     if (changedRows() != 1) return fail(404, "That item does not exist.");
@@ -186,9 +326,12 @@ Result updateItem(int id, const Fields& form) {
 }
 
 // Items stay in the table so their history still adds up; they just leave the catalogue.
-Result retireItem(int id) {
+Result retireItem(int id, const User& user) {
+    if (int status = itemPermission(id, user)) return notAllowed(status);
     runSql("UPDATE items SET retired = 1 WHERE id = ? AND rented = 0 AND retired = 0;", {id});
     if (changedRows() != 1) return fail(409, "Only an item that is back at the desk can be removed.");
+    runSql("UPDATE items SET held_for = NULL, held_until = NULL WHERE id = ?;", {id});
+    runSql("DELETE FROM waitlist WHERE item_id = ?;", {id});
     return done("Removed from the catalogue. Its history is kept.");
 }
 
@@ -297,6 +440,12 @@ Result rentItem(int id, const Fields& form, const User& user) {
 
     long long price = queryInt("SELECT price_per_day FROM items WHERE id = ? AND rented = 0 AND retired = 0;", {id}, -1);
     if (price < 0) return fail(409, "Someone has already rented this item.");
+    long long heldFor = queryInt("SELECT COALESCE(held_for, 0) FROM items WHERE id = ?;", {id});
+    if (heldFor > 0 && heldFor != person)
+        return fail(409, "This item is held for someone else until " + queryText("SELECT held_until FROM items WHERE id = ?;", {id}) +
+                         ". Join the waitlist to be next.");
+    if (queryInt("SELECT COALESCE(owner_id, 0) FROM items WHERE id = ?;", {id}) == person)
+        return fail(409, "This is your own item, so you cannot rent it.");
     long long total = price * days;
     string itemName = queryText("SELECT name FROM items WHERE id = ?;", {id});
 
@@ -319,6 +468,8 @@ Result rentItem(int id, const Fields& form, const User& user) {
         runSql("ROLLBACK;");
         return fail(500, "The rental could not be saved.");
     }
+    runSql("UPDATE items SET held_for = NULL, held_until = NULL WHERE id = ?;", {id});
+    runSql("DELETE FROM waitlist WHERE item_id = ? AND person_id = ?;", {id, person});
     runSql("COMMIT;");
     return done("Done! The item is now in My things.");
 }
@@ -349,6 +500,12 @@ Result returnItem(int id, const User& user) {
     string itemName = queryText("SELECT name FROM items WHERE id = ?;", {id});
     if (difference > 0) moveMoney(holder, difference, prefix + "Refund for unused days: " + itemName);
     if (difference < 0) moveMoney(holder, difference, prefix + "Late days: " + itemName);
+
+    // The rent goes to the person who put the item up. Demo rentals pay nobody.
+    long long owner = queryInt("SELECT COALESCE(owner_id, 0) FROM items WHERE id = ?;", {id});
+    if (cost > 0 && owner > 0 && owner != holder && prefix.empty())
+        moveMoney(owner, cost, "Earned: " + itemName);
+    bool heldForNext = holdForNext(id);
     runSql("COMMIT;");
 
     string body = "{\"ok\":true,\"message\":\"Item returned. It is available again.\",\"total\":";
@@ -357,6 +514,7 @@ Result returnItem(int id, const User& user) {
     body += ",\"extra\":" + to_string(difference < 0 ? -difference : 0);
     body += ",\"rental_id\":" + to_string(rentalId);
     body += ",\"mine\":" + string(holder == user.id ? "true" : "false");
+    body += ",\"held_for_next\":" + string(heldForNext ? "true" : "false");
     return {200, body + "}"};
 }
 
@@ -366,6 +524,10 @@ Result extendRental(int id, const Fields& form, const User& user) {
     long long holder = queryInt("SELECT person_id FROM rentals WHERE id = ? AND returned_date IS NULL;", {id}, -1);
     if (holder < 0) return fail(404, "That rental is not running.");
     if (!user.admin && holder != user.id) return fail(403, "Only the person who rented this item can extend it.");
+    // A late rental cannot be extended: that would turn its late days into normal days and skip
+    // the 1.5x late fee, because the fee is only worked out at return time from due_date.
+    if (!queryInt(string("SELECT COUNT(*) FROM rentals WHERE id = ? AND due_date >= ") + TODAY + ";", {id}))
+        return fail(409, "This rental is already late. Return it first; the late days are charged at 1.5 times the price.");
     long long price = queryInt(
         "SELECT price_per_day FROM rentals WHERE id = ? AND returned_date IS NULL"
         " AND julianday(due_date) + ? - julianday(start_date) <= ?;",
@@ -439,6 +601,15 @@ Result myThings(const User& user) {
     body += ",\"past\":" + to_string(queryInt(
         "SELECT COUNT(*) FROM rentals WHERE person_id = ? AND returned_date IS NOT NULL;", {user.id}));
     body += ",\"balance\":" + to_string(balanceOf(user.id));
+    body += ",\"holds\":" + queryJson(
+        "SELECT i.id AS item_id, i.name AS item, i.category, i.price_per_day, i.held_until"
+        " FROM items i WHERE i.held_for = ? AND i.retired = 0 ORDER BY i.held_until, i.id;", {user.id});
+    body += ",\"waiting\":" + queryJson(
+        "SELECT i.id AS item_id, i.name AS item, i.category, i.price_per_day, r.due_date,"
+        " (SELECT COUNT(*) FROM waitlist w2 WHERE w2.item_id = w.item_id AND w2.id <= w.id) AS place"
+        " FROM waitlist w JOIN items i ON i.id = w.item_id"
+        " LEFT JOIN rentals r ON r.item_id = i.id AND r.returned_date IS NULL"
+        " WHERE w.person_id = ? AND i.retired = 0 ORDER BY w.id;", {user.id});
     return {200, body + "}"};
 }
 
@@ -592,6 +763,21 @@ static vector<Notice> collectNotices(const User& user) {
         notices.push_back(n);
     }
 
+    auto holds = queryRows(
+        "SELECT i.id, i.name, i.held_until, i.held_until = today() FROM items i"
+        " WHERE i.held_for = ? AND i.retired = 0 ORDER BY i.held_until, i.id;", {user.id});
+    for (const auto& row : holds) {
+        Notice n;
+        parseInt(row[0], n.itemId);
+        n.item = row[1];
+        n.key = "hold:" + row[0] + ":" + row[2];
+        n.kind = "hold";
+        n.title = n.item + " is held for you";
+        n.text = row[3] == "1" ? "Rent it today. Tomorrow it goes to the next person."
+                               : "Rent it by the end of tomorrow, then it goes to the next person.";
+        notices.push_back(n);
+    }
+
     long long balance = balanceOf(user.id);
     if (balance < 0) {
         Notice n;
@@ -715,8 +901,10 @@ Result runDemo(const Fields& form, const User& user) {
         if (id == d.id) scenario = &d;
     if (!scenario) return fail(404, "There is no such scenario.");
 
-    int itemId = (int)queryInt("SELECT id FROM items WHERE rented = 0 AND retired = 0 AND price_per_day > 0 ORDER BY id LIMIT 1;", {}, -1);
-    if (itemId < 0) return fail(409, "Every item is out. Clear the demo or return something first.");
+    // Only the desk's own items, so a demo never touches what students put up.
+    int itemId = (int)queryInt("SELECT id FROM items WHERE rented = 0 AND retired = 0 AND price_per_day > 0"
+                               " AND owner_id IS NULL ORDER BY id LIMIT 1;", {}, -1);
+    if (itemId < 0) return fail(409, "Every desk item is out. Clear the demo or return something first.");
 
     int rentedDays = scenario->startAgo + scenario->dueIn;
     bool running = scenario->returnedAgo < 0;
@@ -764,4 +952,54 @@ Result listPeople() {
         "SELECT p.id, p.name, p.student_id,"
         " (SELECT COUNT(*) FROM rentals r WHERE r.person_id = p.id AND r.returned_date IS NULL) AS out_now"
         " FROM people p ORDER BY p.name COLLATE NOCASE;") + "}"};
+}
+
+// ---------- profile ----------
+
+// Badges are earned from what a person has done; nothing is stored for them.
+Result profile(const User& user) {
+    string body = "{\"person\":" + queryOneJson(
+        "SELECT id, name, student_id, is_admin, balance, joined_on FROM people WHERE id = ?;", {user.id});
+
+    long long rentals = queryInt("SELECT COUNT(*) FROM rentals WHERE person_id = ? AND demo = 0;", {user.id});
+    long long returned = queryInt("SELECT COUNT(*) FROM rentals WHERE person_id = ? AND returned_date IS NOT NULL AND demo = 0;", {user.id});
+    long long late = queryInt("SELECT COUNT(*) FROM rentals WHERE person_id = ? AND returned_date > due_date AND demo = 0;", {user.id});
+    long long rated = queryInt("SELECT COUNT(*) FROM rentals WHERE person_id = ? AND rating IS NOT NULL;", {user.id});
+    long long listed = queryInt("SELECT COUNT(*) FROM items WHERE owner_id = ? AND retired = 0;", {user.id});
+    long long earned = queryInt("SELECT COALESCE(SUM(amount), 0) FROM movements WHERE person_id = ? AND note LIKE 'Earned: %';", {user.id});
+    long long days = queryInt(
+        "SELECT COALESCE(SUM(MAX(1, CAST(julianday(COALESCE(returned_date, today())) - julianday(start_date) AS INTEGER))), 0)"
+        " FROM rentals WHERE person_id = ? AND demo = 0;", {user.id});
+    long long spent = queryInt(
+        "SELECT COALESCE(SUM(total), 0) FROM rentals WHERE person_id = ? AND returned_date IS NOT NULL AND demo = 0;", {user.id});
+    long long saved = queryInt(
+        "SELECT COUNT(*) FROM favourites f JOIN items i ON i.id = f.item_id WHERE f.person_id = ? AND i.retired = 0;", {user.id});
+
+    body += ",\"stats\":{\"rentals\":" + to_string(rentals) + ",\"returned\":" + to_string(returned) +
+            ",\"late\":" + to_string(late) + ",\"rated\":" + to_string(rated) + ",\"listed\":" + to_string(listed) +
+            ",\"earned\":" + to_string(earned) + ",\"days\":" + to_string(days) + ",\"spent\":" + to_string(spent) +
+            ",\"saved\":" + to_string(saved) + "}";
+
+    body += ",\"categories\":" + queryJson(
+        "SELECT i.category, COUNT(*) AS rentals FROM rentals r JOIN items i ON i.id = r.item_id"
+        " WHERE r.person_id = ? AND r.demo = 0 GROUP BY i.category ORDER BY rentals DESC, i.category LIMIT 4;", {user.id});
+
+    struct Badge { const char* id; const char* title; const char* text; bool earned; };
+    Badge badges[] = {
+        {"first", "First rental", "Rented something for the first time.", rentals >= 1},
+        {"regular", "Regular", "Five rentals or more.", rentals >= 5},
+        {"on-time", "Always on time", "Three returns and none of them late.", returned >= 3 && late == 0},
+        {"critic", "Helpful critic", "Rated three rentals.", rated >= 3},
+        {"lender", "Lender", "Put your own item up for rent.", listed >= 1},
+        {"collector", "Wish list", "Saved three items.", saved >= 3},
+    };
+    body += ",\"badges\":[";
+    bool first = true;
+    for (const Badge& b : badges) {
+        if (!first) body += ",";
+        first = false;
+        body += string("{\"id\":") + jsonString(b.id) + ",\"title\":" + jsonString(b.title) +
+                ",\"text\":" + jsonString(b.text) + ",\"earned\":" + (b.earned ? "true" : "false") + "}";
+    }
+    return {200, body + "]}"};
 }

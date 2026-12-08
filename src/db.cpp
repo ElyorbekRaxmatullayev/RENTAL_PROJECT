@@ -1,4 +1,8 @@
 // db.cpp - SQLite helpers, the schema and the starter data.
+//
+// AI acknowledgement: parts of this file were polished with help from an AI assistant
+// (Claude, by Anthropic): readability, comments and small corrections. The team reviewed
+// every change and can explain all of the code.
 #include "db.hpp"
 
 #include <cstdio>
@@ -245,6 +249,9 @@ void setupDatabase() {
 
     ensureColumn("items", "price_per_day", "INTEGER NOT NULL DEFAULT 20000");
     ensureColumn("items", "retired", "INTEGER NOT NULL DEFAULT 0");
+    ensureColumn("items", "owner_id", "INTEGER REFERENCES people(id)");  // NULL = the rental desk's own item
+    ensureColumn("items", "held_for", "INTEGER REFERENCES people(id)");  // reserved for this person ...
+    ensureColumn("items", "held_until", "TEXT");                          // ... up to and including this date
 
     runSql("CREATE TABLE IF NOT EXISTS people ("
            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -253,6 +260,7 @@ void setupDatabase() {
     ensureColumn("people", "password", "TEXT");                          // salted hash; NULL = cannot sign in
     ensureColumn("people", "is_admin", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("people", "balance", "INTEGER NOT NULL DEFAULT 0");     // so'm
+    ensureColumn("people", "joined_on", "TEXT");                          // NULL for sample people
 
     runSql("CREATE TABLE IF NOT EXISTS movements ("                      // every change of a balance
            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -279,6 +287,18 @@ void setupDatabase() {
     bool ratingsAreNew = ensureColumn("rentals", "rating", "INTEGER");   // 1 to 5, NULL = not rated yet
     ensureColumn("rentals", "review", "TEXT");
     ensureColumn("rentals", "demo", "INTEGER NOT NULL DEFAULT 0");       // made by a demo scenario
+
+    runSql("CREATE TABLE IF NOT EXISTS favourites ("                     // the heart on an item
+           "person_id INTEGER NOT NULL REFERENCES people(id),"
+           "item_id INTEGER NOT NULL REFERENCES items(id),"
+           "PRIMARY KEY (person_id, item_id));");
+
+    runSql("CREATE TABLE IF NOT EXISTS waitlist ("                       // people waiting for an item that is out
+           "id INTEGER PRIMARY KEY AUTOINCREMENT,"                       // the order of the queue
+           "item_id INTEGER NOT NULL REFERENCES items(id),"
+           "person_id INTEGER NOT NULL REFERENCES people(id),"
+           "joined_on TEXT NOT NULL,"
+           "UNIQUE (item_id, person_id));");
 
     runSql("CREATE TABLE IF NOT EXISTS seen_notices ("                   // notifications already opened
            "person_id INTEGER NOT NULL REFERENCES people(id),"

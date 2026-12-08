@@ -21,11 +21,11 @@ struct User {
     bool admin = false;         // the desk manager
 };
 
-Result listItems(const Fields& query);
+Result listItems(const Fields& query, const User& user);
 Result itemDetail(int id, const User& user);
-Result addItem(const Fields& form);
-Result updateItem(int id, const Fields& form);
-Result retireItem(int id);
+Result addItem(const Fields& form, const User& user);
+Result updateItem(int id, const Fields& form, const User& user);
+Result retireItem(int id, const User& user);
 
 Result quote(const Fields& query, const User& user);
 Result balanceScreen(const User& user);
@@ -49,6 +49,17 @@ Result report(const Fields& query);
 std::string historyCsv();
 
 Result listPeople();
+
+// Holds and the waitlist. A hold keeps a free item for one person until the end of tomorrow.
+void refreshHolds();
+Result holdItem(int id, const User& user);
+Result releaseHold(int id, const User& user);
+Result joinWaitlist(int id, const User& user);
+Result leaveWaitlist(int id, const User& user);
+
+// The heart on an item, and the profile page.
+Result toggleSaved(int id, const User& user);
+Result profile(const User& user);
 
 // Small helpers shared with auth.cpp.
 bool parseInt(const std::string& text, int& value);     // "abc", "12abc" or a huge number return false

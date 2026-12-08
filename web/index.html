@@ -1,10 +1,12 @@
 <!doctype html>
+<!-- AI acknowledgement: this page was written with help from an AI assistant (Claude, by Anthropic). The team reviewed it and can explain it. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rental</title>
   <meta name="description" content="Rent what you need. Return when you're done.">
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="app.css">
   <link rel="icon" type="image/svg+xml" href="assets/brand/logo-mark.svg">
   <meta name="theme-color" content="#17163a">
@@ -22,8 +24,8 @@
     <nav id="nav"></nav>
     <div class="bottom">
       <div class="user-row">
-        <span class="avatar" id="userAvatar" aria-hidden="true"></span>
-        <span class="user-text"><span id="userName"></span><small id="userRole"></small></span>
+        <button class="user-open" data-act="profile" aria-label="Open your profile"><span class="avatar" id="userAvatar" aria-hidden="true"></span>
+        <span class="user-text"><span id="userName"></span><small id="userRole"></small></span></button>
         <button class="btn ghost icon" data-act="logout" aria-label="Sign out" title="Sign out" id="logoutBtn"></button>
       </div>
     </div>
@@ -44,6 +46,7 @@
         <button class="btn ghost icon bell" id="bellBtn" data-act="bell" aria-label="Notifications" aria-expanded="false" aria-controls="noticePanel"><span id="bellIcon"></span><span class="bell-count num" id="bellCount" hidden></span></button>
         <div class="notice-panel" id="noticePanel" hidden></div>
       </span>
+      <button class="btn ghost icon theme-btn" id="themeBtn" data-act="theme" aria-label="Use the dark theme"></button>
       <a class="balance-link num" id="balanceLink" href="#/balance" aria-label="Your balance"></a>
     </span>
   </header>
