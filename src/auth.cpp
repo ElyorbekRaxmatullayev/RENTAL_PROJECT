@@ -29,14 +29,18 @@
 
 using namespace std;
 
+// PBKDF2 rounds. it's high on purpose, guessing passwords from a stolen db should be slow
 const int HASH_ROUNDS = 600000;
+// limits for the forms. the max also stops someone sending a huge password to slow the server down
 const size_t MIN_PASSWORD = 8;
 const size_t MAX_PASSWORD = 128;
 const size_t MAX_NAME = 80;
+// how long you stay signed in before you have to log in again
 const int SESSION_DAYS = 14;
 
 // ---------- cryptography ----------
 
+// bytes -> lowercase hex, two characters per byte. easier to keep in sqlite than raw bytes
 static string toHex(const unsigned char* bytes, size_t size) {
     static const char digits[] = "0123456789abcdef";
     string out;
@@ -48,13 +52,16 @@ static string toHex(const unsigned char* bytes, size_t size) {
 }
 
 #ifndef _WIN32
+// Linux build (the server): these three use OpenSSL
 
+// size random bytes from OpenSSL, as hex (so the string is 2 * size long)
 static string randomHex(int size) {
     vector<unsigned char> bytes(size);
     if (RAND_bytes(bytes.data(), size) != 1) throw runtime_error("random generator failed");
     return toHex(bytes.data(), size);
 }
 
+// turns password + salt into a 32 byte key. same password and salt always give the same key
 static string pbkdf2(const string& password, const string& salt, int rounds) {
     unsigned char key[32];
     int ok = PKCS5_PBKDF2_HMAC(password.data(), (int)password.size(),
@@ -64,6 +71,7 @@ static string pbkdf2(const string& password, const string& salt, int rounds) {
     return toHex(key, sizeof key);
 }
 
+// plain sha256, only for session tokens. they are long and random already so pbkdf2 isn't needed
 static string sha256(const string& text) {
     unsigned char digest[32];
     if (EVP_Digest(text.data(), text.size(), digest, nullptr, EVP_sha256(), nullptr) != 1)
@@ -72,6 +80,7 @@ static string sha256(const string& text) {
 }
 
 #else
+// Windows build: the same three functions with CNG (bcrypt), nothing extra to install
 
 static string randomHex(int size) {
     vector<unsigned char> bytes(size);
@@ -83,6 +92,7 @@ static string randomHex(int size) {
 static string pbkdf2(const string& password, const string& salt, int rounds) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     unsigned char key[32];
+    // PBKDF2 needs an HMAC handle, without this flag BCryptDeriveKeyPBKDF2 refuses it
     NTSTATUS opened = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
     if (!BCRYPT_SUCCESS(opened)) throw runtime_error("hash unavailable");
     NTSTATUS derived = BCryptDeriveKeyPBKDF2(
@@ -90,6 +100,7 @@ static string pbkdf2(const string& password, const string& salt, int rounds) {
         reinterpret_cast<PUCHAR>(const_cast<char*>(password.data())), (ULONG)password.size(),
         reinterpret_cast<PUCHAR>(const_cast<char*>(salt.data())), (ULONG)salt.size(),
         rounds, key, sizeof key, 0);
+    // close it before checking the result, otherwise a failed hash leaks the handle
     BCryptCloseAlgorithmProvider(algorithm, 0);
     if (!BCRYPT_SUCCESS(derived)) throw runtime_error("hash failed");
     return toHex(key, sizeof key);
@@ -125,6 +136,8 @@ static bool sameText(const string& a, const string& b) {
     return difference == 0;
 }
 
+// splits rounds$salt$hash, hashes the typed password the same way and compares.
+// a broken stored value just counts as a wrong password
 static bool checkPassword(const string& password, const string& stored) {
     size_t first = stored.find('$');
     size_t second = first == string::npos ? string::npos : stored.find('$', first + 1);
@@ -136,23 +149,29 @@ static bool checkPassword(const string& password, const string& stored) {
 
 // ---------- sessions ----------
 
+// HttpOnly so page scripts can't read it, Strict so other sites can't send it.
+// maxAge 0 tells the browser to delete the cookie (that's how logout clears it)
 static string sessionCookie(const string& token, int maxAge) {
     return "session=" + token + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" + to_string(maxAge);
 }
 
 static string startSession(int personId) {
+    // clean out expired sessions while we're here, so the table doesn't keep growing
     runSql("DELETE FROM sessions WHERE expires_at < datetime('now');");
     string token = randomHex(32);
+    // the browser gets the token, the db only keeps its hash
     runSql("INSERT INTO sessions (token_hash, person_id, expires_at)"
            " VALUES (?, ?, datetime('now', '+' || ? || ' days'));",
            {sha256(token), personId, SESSION_DAYS});
     return token;
 }
 
+// what the page gets to know about a user. the password column is never sent
 static string userJson(int id) {
     return queryOneJson("SELECT id, name, student_id, is_admin, balance FROM people WHERE id = ?;", {id});
 }
 
+// cookie token -> signed in user. false if the token is unknown or expired
 bool userFromToken(const string& token, User& user) {
     if (token.empty()) return false;
     auto rows = queryRows(
@@ -169,6 +188,7 @@ bool userFromToken(const string& token, User& user) {
 
 // ---------- register, sign in, sign out ----------
 
+// student IDs at CAU are exactly 6 digits, like 260001
 static bool isStudentId(const string& text) {
     if (text.size() != 6) return false;
     for (unsigned char c : text)
@@ -176,6 +196,7 @@ static bool isStudentId(const string& text) {
     return true;
 }
 
+// shared end of register and login: send the user back and set the session cookie
 static Result signedIn(int personId) {
     Result result;
     result.body = "{\"user\":" + userJson(personId) + "}";
@@ -183,11 +204,13 @@ static Result signedIn(int personId) {
     return result;
 }
 
+// POST /api/auth/register
 Result registerUser(const Fields& form) {
     string name = trim(field(form, "name"));
     string studentId = trim(field(form, "student_id"));
-    string password = field(form, "password");
+    string password = field(form, "password");  // not trimmed, spaces can be part of a password
 
+    // check everything first so the user gets a clear message, not a db error
     if (name.empty()) return fail(400, "Enter your name.");
     if (name.size() > MAX_NAME) return fail(400, "That name is too long.");
     if (!isStudentId(studentId)) return fail(400, "A student ID has 6 digits.");
@@ -197,6 +220,7 @@ Result registerUser(const Fields& form) {
         return fail(409, "That student ID already has an account.");
 
     // The first person to register runs the desk.
+    // sample people from the starter data have no password, so they don't count here
     int admin = queryInt("SELECT COUNT(*) FROM people WHERE password IS NOT NULL;") == 0 ? 1 : 0;
     if (!runSql("INSERT INTO people (name, student_id, password, is_admin, joined_on) VALUES (?, ?, ?, ?, today());",
                 {name, studentId, hashPassword(password), admin}))
@@ -204,10 +228,13 @@ Result registerUser(const Fields& form) {
     return signedIn((int)lastInsertId());
 }
 
+// POST /api/auth/login
 Result loginUser(const Fields& form) {
     string studentId = trim(field(form, "student_id"));
     string password = field(form, "password");
+    // one message for both cases, so nobody can find out which student IDs have accounts
     const string wrong = "That student ID or password is not right.";
+    // too long -> reject before hashing it
     if (password.size() > MAX_PASSWORD) return fail(401, wrong);
 
     auto rows = queryRows("SELECT id, password FROM people WHERE student_id = ? AND password IS NOT NULL;", {studentId});
@@ -223,6 +250,7 @@ Result loginUser(const Fields& form) {
     return signedIn(id);
 }
 
+// POST /api/auth/logout. fine to call even if you're already signed out
 Result logoutUser(const string& token) {
     if (!token.empty()) runSql("DELETE FROM sessions WHERE token_hash = ?;", {sha256(token)});
     Result result;
@@ -231,6 +259,8 @@ Result logoutUser(const string& token) {
     return result;
 }
 
+// GET /api/auth/me. the page calls this on load: user is null if nobody is signed in,
+// hasAccounts says if anyone has registered yet
 Result currentUser(const string& token) {
     User user;
     string json = userFromToken(token, user) ? userJson(user.id) : "null";
@@ -240,6 +270,7 @@ Result currentUser(const string& token) {
 
 // ---------- profile ----------
 
+// POST /api/profile/name. same rules for the name as when registering
 Result renameUser(const Fields& form, const User& user) {
     string name = trim(field(form, "name"));
     if (name.empty()) return fail(400, "Enter your name.");
@@ -253,11 +284,13 @@ Result changePassword(const Fields& form, const User& user, const string& token)
     string current = field(form, "current");
     string next = field(form, "password");
     string stored = queryText("SELECT password FROM people WHERE id = ?;", {user.id});
+    // need the old password too, so someone at an unlocked laptop can't just change it
     if (current.size() > MAX_PASSWORD || !checkPassword(current, stored)) return fail(400, "Your current password is not right.");
     if (next.size() < MIN_PASSWORD) return fail(400, "Use at least 8 characters for the new password.");
     if (next.size() > MAX_PASSWORD) return fail(400, "That password is too long.");
     if (next == current) return fail(400, "The new password is the same as the old one.");
     runSql("UPDATE people SET password = ? WHERE id = ?;", {hashPassword(next), user.id});
+    // keep this session, drop every other one
     runSql("DELETE FROM sessions WHERE person_id = ? AND token_hash <> ?;", {user.id, sha256(token)});
     return {200, "{\"ok\":true,\"message\":\"Password changed. Other devices are signed out.\"}"};
 }
