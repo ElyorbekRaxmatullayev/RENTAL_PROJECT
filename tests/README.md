@@ -35,6 +35,7 @@ Needs Linux or WSL, `curl` and `python3`. On Windows the same cases can be check
 | 20 | Return 3 days late | 45,000 a day, 8 days used, 225,000 paid | `200`, total 5 × 45,000 + 3 × 67,500 = 427,500, extra 202,500 |
 | 21 | Extend a rental that is already 3 days late | 3 days | `409` This rental is already late. Return it first; the late days are charged at 1.5 times the price. |
 | 22 | Extend a rental that is not late | 3 days left, +2 days | `200` New return date saved. |
+| 23 | Extend while another student is on the item's waitlist | projector rented, a second student joins its waitlist, +2 days | `409` Other people are waiting for this item. Return it on time instead. |
 
 Test 21 found a real bug: before the fix, extending a late rental moved its due date and the late fee was lost
 (427,500 became 360,000). `extendRental` in `src/rental.cpp` now refuses to extend a rental whose due date has passed.

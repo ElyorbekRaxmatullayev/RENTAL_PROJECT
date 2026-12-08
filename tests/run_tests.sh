@@ -67,5 +67,11 @@ post -b man.txt -d scenario=due-3 "$B/api/demo/run"                 # 3 days lef
 R=$(q "select id from rentals where demo=1 and returned_date is null")
 check "22 extend on time still works" 200 "New return date saved" -b man.txt -H "$O" -d days=2 "$B/api/rentals/$R/extend"
 
+# one student rents an item, a second student joins its waitlist, the first one tries to extend
+check "    rent the projector 2 days" 200 "Done!"                    -b a.txt -H "$O" -d days=2 "$B/api/items/7/rent"
+check "    second student joins the waitlist" 200 '"place":1'      -b b.txt -H "$O" -X POST "$B/api/items/7/wait"
+R=$(q "select id from rentals where item_id=7 and returned_date is null")
+check "23 extend while others wait"  409 "Other people are waiting" -b a.txt -H "$O" -d days=2 "$B/api/rentals/$R/extend"
+
 echo; echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -41,13 +41,6 @@ string field(const Fields& fields, const string& name) {
     return it == fields.end() ? "" : it->second;
 }
 
-string trim(string text) {
-    const char* blanks = " \t\r\n";
-    size_t first = text.find_first_not_of(blanks);
-    if (first == string::npos) return "";
-    return text.substr(first, text.find_last_not_of(blanks) - first + 1);
-}
-
 Result fail(int status, const string& message) {
     return {status, "{\"error\":" + jsonString(message) + "}"};
 }
@@ -61,6 +54,13 @@ static Param isAdmin(const User& user) { return Param(user.admin ? 1 : 0); }
 
 static bool readDays(const Fields& fields, int& days) {
     return parseInt(field(fields, "days"), days) && days >= 1 && days <= MAX_DAYS;
+}
+
+string trim(string text) {
+    const char* blanks = " \t\r\n";
+    size_t first = text.find_first_not_of(blanks);
+    if (first == string::npos) return "";
+    return text.substr(first, text.find_last_not_of(blanks) - first + 1);
 }
 
 // ---------- SQL shared by several screens ----------
@@ -528,6 +528,9 @@ Result extendRental(int id, const Fields& form, const User& user) {
     // the 1.5x late fee, because the fee is only worked out at return time from due_date.
     if (!queryInt(string("SELECT COUNT(*) FROM rentals WHERE id = ? AND due_date >= ") + TODAY + ";", {id}))
         return fail(409, "This rental is already late. Return it first; the late days are charged at 1.5 times the price.");
+    // Other people are in the queue for this item: it must come back on time so the next one gets it.
+    if (queryInt("SELECT COUNT(*) FROM waitlist w JOIN rentals r ON r.item_id = w.item_id WHERE r.id = ?;", {id}))
+        return fail(409, "Other people are waiting for this item. Return it on time instead.");
     long long price = queryInt(
         "SELECT price_per_day FROM rentals WHERE id = ? AND returned_date IS NULL"
         " AND julianday(due_date) + ? - julianday(start_date) <= ?;",
